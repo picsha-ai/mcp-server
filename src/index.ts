@@ -7,6 +7,9 @@ import { z } from "zod";
 import fs from "fs/promises";
 import path from "path";
 import mime from "mime-types";
+import fetch from "node-fetch";
+import sharp from "sharp";
+import { s3KeyFromPresignedUrl } from "./uploadKey.js";
 
 let PICSHA_API_URL = process.env.PICSHA_API_URL || "https://api.picsha.ai/v1";
 if (PICSHA_API_URL.includes('{{')) {
@@ -45,12 +48,38 @@ async function fetchThumb(url: string): Promise<{ base64: string; mimeType: stri
     }
 }
 
-async function apiRequest(endpoint: string, options: RequestInit = {}) {
+// Params that trigger billed generative work — these URLs are rejected when
+// fetched anonymously (at api.picsha.ai and at the CDN edge) unless signed.
+const GENERATIVE_KEYS = ["mimi", "mimi_bg", "gen_rem", "gen_fill", "gen_mask"];
+function isGenerativeParams(params: URLSearchParams): boolean {
+    return GENERATIVE_KEYS.some(k => params.has(k)) || params.get("bg_rem") === "true";
+}
+
+/**
+ * Mint a publicly fetchable CDN render URL for generative params via
+ * sign-delivery. The signature is bound to the CDN path + query, so the
+ * returned URL works in a browser / <img> / curl with no Authorization.
+ */
+async function signedCdnRenderUrl(id: string, params: URLSearchParams): Promise<string> {
+    const queryParams: Record<string, string> = {};
+    for (const [k, v] of params.entries()) queryParams[k] = v;
+    const res = await apiRequest(`/assets/${id}/sign-delivery`, {
+        method: "POST",
+        body: JSON.stringify({ urlPath: `/render/${id}`, queryParams })
+    });
+    return `https://cdn.picsha.ai/render/${id}?${params.toString()}&sig=${res.signature}`;
+}
+
+async function apiRequest(endpoint: string, options: any = {}): Promise<any> {
     const url = `${PICSHA_API_URL}${endpoint}`;
     const headers: Record<string, string> = {
-        "Content-Type": "application/json",
         "Authorization": `Bearer ${PICSHA_API_TOKEN}`
     };
+    // Only declare a JSON body when one exists — fastify 400s on
+    // "Content-Type: application/json" with an empty body (bodyless DELETE/POST).
+    if (options.body) {
+        headers["Content-Type"] = "application/json";
+    }
 
     if (PICSHA_EXTERNAL_USER_ID) {
         headers["x-external-user-id"] = PICSHA_EXTERNAL_USER_ID;
@@ -69,12 +98,12 @@ async function apiRequest(endpoint: string, options: RequestInit = {}) {
         throw new Error(`Picsha API error (${response.status}): ${errorText}`);
     }
 
-    return response.json();
+    return (await response.json()) as any;
 }
 
 server.tool(
     "search_assets",
-    "Search for assets in the Picsha AI platform using vector or standard keyword search. Note: If your agent instance is sandboxed to a specific user via environment variables, this search will ONLY return assets owned by that specific user. You are securely retrieving their contextual assets.",
+    "Search for assets in the Picsha AI platform using vector or standard keyword search. Note: Results cover every asset the configured API key can reach: the whole organization for an organization key, or the owner's own assets for a personal key. Setting PICSHA_EXTERNAL_USER_ID does not narrow them to one user.",
     {
         query: z.string().describe("The search query string. You can append natural language dates/actions like 'added today' or 'uploaded last week' to filter by time."),
         mode: z.enum(["ai", "standard"]).optional().default("ai").describe("Search mode. 'ai' uses vector hybrid search, 'standard' uses exact keyword / tag matching."),
@@ -118,7 +147,7 @@ server.tool(
                     type: "text",
                     text: JSON.stringify({
                         ...asset,
-                        thumbnail_url: `${PICSHA_API_URL}/assets/${asset.id}/render?w=600&fmt=webp`,
+                        thumbnail_url: `${PICSHA_API_URL}/assets/${asset.id}/render?w=600&h=600&fit=cover&pos=face&fmt=webp`,
                         thumbnail_b64: small
                             ? `data:${small.mimeType};base64,${small.base64}`
                             : null
@@ -226,10 +255,18 @@ server.tool(
     "Generate a dynamic delivery URL for an asset with transformation parameters (e.g. width, height, format, smart crop)",
     {
         id: z.string().describe("The unique ID of the asset"),
-        params: z.string().describe("Query parameters string for transformations (e.g. 'w=500&h=500&fmt=webp&crop=face')")
+        params: z.string().describe("Query parameters string for transformations. Supports standard params (w, h, fmt) and MIMI generative AI: mimi=<prompt> (2K standard), mimi_mode=lite|standard|4k for quality tier, upscale=4k for a free preview-faithful 4K export, mimi_bg=<prompt> for generative background swap (e.g. 'w=500&h=500&mimi=make it cinematic&upscale=4k')")
     },
     async ({ id, params }) => {
         try {
+            const sp = new URLSearchParams(params);
+            if (isGenerativeParams(sp)) {
+                // Anonymous generative fetches are rejected — mint a signed CDN URL.
+                const url = await signedCdnRenderUrl(id, sp);
+                return {
+                    content: [{ type: "text", text: `Signed render URL for Asset ${id} (generative params carry a delivery signature; the URL works without auth):\n${url}` }]
+                };
+            }
             // Since this tool just generates a URL, it doesn't necessarily need to call the API
             // However, the proxy URL through the Picsha API is the standard delivery method
             const url = `${PICSHA_API_URL}/assets/${id}/render?${params}`;
@@ -247,7 +284,7 @@ server.tool(
 
 server.tool(
     "upload_asset",
-    "Upload a local file directly to the Picsha AI platform. This acts as a proxy, fetching a pre-signed S3 URL and executing the PUT request automatically. If your agent is running with user sandboxing, this file will automatically be securely bound to that user's identity. Note: Uploading immediately triggers the asynchronous 'picsha-ai-ingest' pipeline which will extract metadata, generate thumbnails, and run AI analysis (faces, tags, bedrcock summaries). Therefore, the returned asset will initially be in a 'pending' state. You should use the 'get_asset' tool a few seconds after uploading to retrieve the final AI-processed results.",
+    "Upload a local file directly to the Picsha AI platform. This acts as a proxy, fetching a pre-signed S3 URL and executing the PUT request automatically. If PICSHA_EXTERNAL_USER_ID is set with an organization key, the file is recorded as owned by that user. Note: Uploading immediately triggers the asynchronous 'picsha-ai-ingest' pipeline which will extract metadata, generate thumbnails, and run AI analysis (faces, tags, bedrcock summaries). Therefore, the returned asset will initially be in a 'pending' state. You should use the 'get_asset' tool a few seconds after uploading to retrieve the final AI-processed results.",
     {
         filePath: z.string().describe("Absolute path to the local file (e.g. /Users/name/images/photo.jpg) to upload"),
         filename: z.string().optional().describe("Optional original filename to associate with the asset. Defaults to the file's basename.")
@@ -260,36 +297,49 @@ server.tool(
             const contentType = mime.lookup(actualFilename) || "application/octet-stream";
 
             // 2. Get signed upload URL
-            const signResponse = await apiRequest("/upload/sign", {
-                method: "POST",
-                body: JSON.stringify({
-                    contentType,
-                    filename: actualFilename
-                })
+            const signResponse = await apiRequest(`/assets/presigned?filename=${encodeURIComponent(actualFilename)}&contentType=${encodeURIComponent(contentType)}`, {
+                method: "GET"
             });
 
-            if (!signResponse.uploadUrl || !signResponse.assetId) {
-                throw new Error("Invalid response from sign endpoint");
+            if (!signResponse.url) {
+                throw new Error("Invalid response from presigned endpoint");
             }
 
             // 3. Upload to S3
-            const uploadResponse = await fetch(signResponse.uploadUrl, {
+            console.error(`[upload_asset] Reading file: ${filePath}`);
+            console.error(`[upload_asset] Buffer size read: ${fileBuffer.length} bytes`);
+            console.error(`[upload_asset] Uploading to URL: ${signResponse.url}`);
+            
+            const uploadResponse = await fetch(signResponse.url, {
                 method: signResponse.method || "PUT",
                 headers: {
-                    "Content-Type": contentType
+                    "Content-Type": contentType,
+                    "Content-Length": fileBuffer.length.toString()
                 },
-                body: fileBuffer
+                body: fileBuffer as any
             });
+            console.error(`[upload_asset] S3 PUT Response Status: ${uploadResponse.status} ${uploadResponse.statusText}`);
 
             if (!uploadResponse.ok) {
                 throw new Error(`Failed to upload to S3: ${uploadResponse.statusText}`);
             }
 
+            // 4. Register the asset to trigger ingestion
+            const s3Key = s3KeyFromPresignedUrl(signResponse.url);
+
+            const registerResponse = await apiRequest("/assets", {
+                method: "POST",
+                body: JSON.stringify({
+                    s3Key: s3Key,
+                    originalName: actualFilename
+                })
+            });
+
             return {
                 content: [
                     {
                         type: "text",
-                        text: `Successfully uploaded asset. Tracking ID: ${signResponse.assetId}`
+                        text: `Successfully uploaded asset. Tracking ID: ${registerResponse.id}`
                     }
                 ]
             };
@@ -357,13 +407,14 @@ server.tool(
 
 server.tool(
     "delete_asset",
-    "Permanently delete an asset from the database, search indexes, and physical storage.",
+    "Move an asset to the trash, where it is recoverable for 30 days before automatic permanent deletion. Pass force: true ONLY when the user explicitly asks for immediate permanent deletion.",
     {
-        id: z.string().describe("The unique ID of the asset to delete")
+        id: z.string().describe("The unique ID of the asset to delete"),
+        force: z.boolean().optional().describe("Skip the trash and permanently delete immediately")
     },
-    async ({ id }) => {
+    async ({ id, force }) => {
         try {
-            const result = await apiRequest(`/assets/${id}`, {
+            const result = await apiRequest(`/assets/${id}${force ? '?force=true' : ''}`, {
                 method: "DELETE"
             });
             return {
@@ -372,6 +423,29 @@ server.tool(
         } catch (error: any) {
             return {
                 content: [{ type: "text", text: `Error deleting asset: ${error.message}` }],
+                isError: true
+            };
+        }
+    }
+);
+
+server.tool(
+    "restore_asset",
+    "Restore a trashed asset to its previous state, making it deliverable and searchable again.",
+    {
+        id: z.string().describe("The unique ID of the trashed asset to restore")
+    },
+    async ({ id }) => {
+        try {
+            const result = await apiRequest(`/assets/${id}/restore`, {
+                method: "POST"
+            });
+            return {
+                content: [{ type: "text", text: `Successfully restored asset ${id}: ${JSON.stringify(result, null, 2)}` }]
+            };
+        } catch (error: any) {
+            return {
+                content: [{ type: "text", text: `Error restoring asset: ${error.message}` }],
                 isError: true
             };
         }
@@ -527,6 +601,218 @@ server.tool(
     }
 );
 
+async function pollAndDownload(jobId: string, timeoutMs: number, maxDim: number, format: "webp" | "jpeg", quality: number) {
+    const startTime = Date.now();
+    const delay = 2500;
+    while (Date.now() - startTime < timeoutMs) {
+        const statusRes = await fetch(`https://cdn.picsha.ai/render/status/${jobId}?download=true`);
+        if (!statusRes.ok) {
+            await new Promise(r => setTimeout(r, delay));
+            continue;
+        }
+        const statusJson = await statusRes.json() as any;
+        
+        if (statusJson.status === "completed" && statusJson.url) {
+            const imgRes = await fetch(statusJson.url);
+            if (!imgRes.ok) throw new Error("Failed to download rendered image from CDN");
+            
+            const buffer = Buffer.from(await imgRes.arrayBuffer());
+            
+            const resized = await sharp(buffer)
+                .resize({ width: maxDim, height: maxDim, fit: "inside", withoutEnlargement: true })
+                .toFormat(format, { quality })
+                .toBuffer();
+                
+            const outMeta = await sharp(resized).metadata();
+
+            return {
+                status: "complete",
+                bytes: resized.byteLength,
+                format: format,
+                base64: resized.toString("base64"),
+                renderMs: Date.now() - startTime,
+                width: outMeta.width,
+                height: outMeta.height
+            };
+        } else if (statusJson.status === "failed") {
+            throw new Error("Render job failed on server.");
+        }
+        
+        await new Promise(r => setTimeout(r, delay));
+    }
+    
+    return { status: "pending" };
+}
+
+server.tool(
+    "render_asset_preview",
+    "Renders (or serves cached) a downsized preview and returns it as an image content block. Non-blocking; returns pending if generation takes too long.",
+    {
+        id: z.string().describe("Asset ID"),
+        params: z.string().optional().default("").describe("Same query string as get_rendered_asset_url (e.g. pos=face&mimi=...). mimi_mode and upscale are stripped for the preview (previews always render the standard tier)."),
+        maxDim: z.number().max(1024).optional().default(768).describe("Longest-edge cap in px. Hard max 1024."),
+        format: z.enum(["webp", "jpeg"]).optional().default("webp").describe("Format for the returned preview"),
+        quality: z.number().min(1).max(100).optional().default(78).describe("Image quality for preview"),
+        timeoutMs: z.number().max(30000).optional().default(25000).describe("Max time to block waiting for cold render")
+    },
+    async ({ id, params, maxDim, format, quality, timeoutMs }) => {
+        try {
+            const searchParams = new URLSearchParams(params);
+            // Previews render the standard tier: strip quality/export modifiers.
+            searchParams.delete("mimi_mode");
+            searchParams.delete("upscale");
+            searchParams.set("async", "true");
+
+            // Production URL: same render plus the free preview-faithful 4K export.
+            // (upscale=4k upscales the identical image — what the preview shows is
+            // what the production URL delivers, at 4096px.)
+            const prodParams = new URLSearchParams(params);
+            prodParams.delete("mimi_mode");
+            if (prodParams.has("mimi")) prodParams.set("upscale", "4k");
+            // Generative production URLs must be signed to be fetchable without auth.
+            const cdnUrl = isGenerativeParams(prodParams)
+                ? await signedCdnRenderUrl(id, prodParams)
+                : `https://cdn.picsha.ai/render/${id}?${prodParams.toString()}`;
+
+            const startTime = Date.now();
+            const res = await apiRequest(`/assets/${id}/render?${searchParams.toString()}`, { method: "GET" });
+            
+            let jobId = null;
+            let downloadUrl = null;
+            let cacheHit = false;
+
+            if (res.status === "completed" && res.url) {
+                downloadUrl = res.url;
+                cacheHit = true;
+            } else if (res.status === "processing" && res.jobId) {
+                jobId = res.jobId;
+            } else {
+                throw new Error("Unexpected response from render endpoint: " + JSON.stringify(res));
+            }
+
+            if (cacheHit && downloadUrl) {
+                const imgRes = await fetch(downloadUrl);
+                if (!imgRes.ok) throw new Error("Failed to download cached image");
+                const buffer = Buffer.from(await imgRes.arrayBuffer());
+                
+                const resized = await sharp(buffer)
+                    .resize({ width: maxDim, height: maxDim, fit: "inside", withoutEnlargement: true })
+                    .toFormat(format as any, { quality })
+                    .toBuffer();
+                    
+                const outMeta = await sharp(resized).metadata();
+
+                return {
+                    content: [
+                        { type: "image", mimeType: `image/${format}`, data: resized.toString("base64") },
+                        { type: "text", text: JSON.stringify({
+                            status: "complete",
+                            assetId: id,
+                            cdnUrl: cdnUrl,
+                            previewWidth: outMeta.width,
+                            previewHeight: outMeta.height,
+                            bytes: resized.byteLength,
+                            format: format,
+                            cacheHit: true,
+                            renderMs: Date.now() - startTime
+                        }, null, 2) }
+                    ]
+                };
+            }
+
+            if (jobId) {
+                const pollResult = await pollAndDownload(jobId, timeoutMs, maxDim, format as any, quality);
+                
+                if (pollResult.status === "complete") {
+                    return {
+                        content: [
+                            { type: "image", mimeType: `image/${format}`, data: pollResult.base64 as string },
+                            { type: "text", text: JSON.stringify({
+                                status: "complete",
+                                assetId: id,
+                                cdnUrl: cdnUrl,
+                                previewWidth: pollResult.width,
+                                previewHeight: pollResult.height,
+                                bytes: pollResult.bytes,
+                                format: format,
+                                cacheHit: false,
+                                renderMs: pollResult.renderMs
+                            }, null, 2) }
+                        ]
+                    };
+                } else {
+                    return {
+                        content: [
+                            { type: "text", text: JSON.stringify({
+                                status: "pending",
+                                jobId: jobId,
+                                assetId: id,
+                                etaMs: 60000,
+                                message: "Render in progress. Call poll_render with this jobId."
+                            }, null, 2) }
+                        ]
+                    };
+                }
+            }
+
+            return { content: [{ type: "text", text: "Unknown error" }], isError: true };
+        } catch (error: any) {
+            return { content: [{ type: "text", text: `Error generating preview: ${error.message}` }], isError: true };
+        }
+    }
+);
+
+server.tool(
+    "poll_render",
+    "Retrieves a render started by render_asset_preview once ready.",
+    {
+        jobId: z.string().describe("From a pending response."),
+        timeoutMs: z.number().max(30000).optional().default(15000).describe("Bounded wait.")
+    },
+    async ({ jobId, timeoutMs }) => {
+        try {
+            const maxDim = 768;
+            const format = "webp";
+            const quality = 78;
+
+            const pollResult = await pollAndDownload(jobId, timeoutMs, maxDim, format, quality);
+
+            if (pollResult.status === "complete") {
+                return {
+                    content: [
+                        { type: "image", mimeType: `image/${format}`, data: pollResult.base64 as string },
+                        { type: "text", text: JSON.stringify({
+                            status: "complete",
+                            jobId: jobId,
+                            bytes: pollResult.bytes,
+                            format: format
+                        }, null, 2) }
+                    ]
+                };
+            } else {
+                return {
+                    content: [
+                        { type: "text", text: JSON.stringify({
+                            status: "pending",
+                            jobId: jobId,
+                            etaMs: 30000
+                        }, null, 2) }
+                    ]
+                };
+            }
+        } catch (error: any) {
+            return {
+                content: [{ type: "text", text: JSON.stringify({
+                    status: "error",
+                    code: "render_failed",
+                    message: error.message
+                }, null, 2) }],
+                isError: true
+            };
+        }
+    }
+);
+
 server.prompt(
     "analyze_asset_profile",
     "Provides a structured template to do a deep analysis of a media asset's metadata, EXIF details, and AI tags.",
@@ -605,8 +891,8 @@ Please design a high-impact, multi-channel social media rollout:
 );
 
 server.prompt(
-    "image_magic_transform",
-    "Walks the LLM and user through Picsha's generative AI fill and background removal parameters.",
+    "mimi_generative_edit",
+    "Walks the LLM and user through Picsha's MIMI (Magic Image Manipulation Interface) generative AI parameters.",
     {
         assetId: z.string().describe("The unique ID of the asset to transform"),
         targetWidth: z.string().describe("Target width (e.g. '800')"),
@@ -641,7 +927,7 @@ The user's requested transformation details:
 
 Please:
 1. Explain the specific transformation parameters that will be applied (e.g., smart-cropping, aspect-ratio extension via generative fill, background removal).
-2. Construct the exact Picsha CDN delivery render URL using the appropriate transformation keys (e.g., \`https://api.picsha.ai/v1/assets/${assetId}/render?w=${targetWidth}&h=${targetHeight}&gen_fill=true&prompt=${encodedPrompt}&fmt=webp\`).
+2. Generate the delivery URL with the \`get_rendered_asset_url\` tool using the appropriate MIMI transformation keys (e.g., params \`w=${targetWidth}&h=${targetHeight}&mimi=${encodedPrompt}&upscale=4k&fmt=webp\`) — MIMI URLs must carry a delivery signature to be fetchable, and the tool mints one; do NOT hand-construct the URL. Quality tiers: mimi_mode=lite (fast 1K), default 2K, mimi_mode=4k (native 4K, premium). upscale=4k is a free preview-faithful export of the 2K render; mimi_bg=<prompt> swaps only the background while preserving the subject.
 3. Advise on caching and performance optimizations (such as format conversion, quality tuning, or pre-warming the cache).`
                     }
                 }
