@@ -33,7 +33,7 @@ Add the following to your `claude_desktop_config.json` or `openclaw.json`:
 
 You can generate a `PICSHA_API_TOKEN` via your Picsha Admin Dashboard. By default, this token grants the AI agent administrative access across your entire organization's library.
 
-**Sandbox Mode (User Isolation)**: If you are embedding this MCP server for end-user Slack bots or customer facing SaaS products, you can dynamically restrict the agent's context to a specific user by injecting their User ID as an environment variable:
+**Acting for one of your users**: Set `PICSHA_EXTERNAL_USER_ID` to a user's id and the server sends it as the `x-external-user-id` header on every Picsha API call it makes. What the agent uploads is then recorded as owned by that user:
 
 ```json
       "env": {
@@ -42,15 +42,27 @@ You can generate a `PICSHA_API_TOKEN` via your Picsha Admin Dashboard. By defaul
       }
 ```
 
+**This does not sandbox the agent.** With an organization token, search, listing and the asset tools still reach your whole organization's library: the REST API this package calls does not narrow reads by that header. Use this package for single-user and internal agents.
+
+If you are embedding an agent in an end-user Slack bot or a customer-facing SaaS product, and one user's agent must not see another user's assets, connect to the hosted MCP endpoint instead. There the same header confines the session to that user. See [picsha.ai/docs/mcp](https://www.picsha.ai/docs/mcp).
+
+A personal token — one that does not belong to an organization — is always limited to its owner's assets, and `PICSHA_EXTERNAL_USER_ID` has no effect with it.
+
 ## Available Tools
 
 This MCP server provides the following capabilities to your LLM:
 * `search_assets`: Perform exact or hybrid semantic vector searches across your media.
 * `get_asset`: Retrieve deep metadata profiles for resources.
 * `upload_asset`: Automatically infers MIME types and effortlessly uploads local files into Picsha's asynchronous AI ingest pipeline.
-* `generate_render_url`: Provides on-the-fly image transformations and AI generative fill parameters.
+* `get_rendered_asset_url`: Builds a delivery URL with on-the-fly image transformations and generative edits.
+* `render_asset_preview`, `poll_render`: Render a transformation and return the image to the model; poll a long-running generative render.
 * `trigger_url_ingest`: Ingest public web media directly into the DAM.
-* `moderate_asset`, `link_assets`, `create_dam_group`, `update_asset`, `delete_asset` ...and more!
+* `list_recent_assets`, `update_asset`, `delete_asset`, `restore_asset`: Browse and manage assets, including the trash.
+* `reanalyze_asset`, `summarize_asset`, `moderate_asset`: Re-run AI analysis, summarize a document, set a moderation status.
+* `create_dam_group`, `link_assets`: Group assets and record relationships between them.
+* `escalate_to_support`: Send a support request to the Picsha team.
+
+It also ships three prompts: `analyze_asset_profile`, `generate_social_campaign` and `mimi_generative_edit`.
 
 ## Troubleshooting
 
