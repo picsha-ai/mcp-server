@@ -88,3 +88,7 @@ If you are using macOS and Claude Desktop gets stuck connecting to the MCP (or t
    }
    ```
 3. Restart Claude Desktop.
+
+## License
+
+[MIT](LICENSE)
