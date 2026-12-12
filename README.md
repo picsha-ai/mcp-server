@@ -31,7 +31,7 @@ Add the following to your `claude_desktop_config.json` or `openclaw.json`:
 
 ## Security & Multi-Tenancy
 
-You can generate a `PICSHA_API_TOKEN` via your Picsha Admin Dashboard. By default, this token grants the AI agent administrative access across your entire organization's library.
+You can generate a `PICSHA_API_TOKEN` via your Picsha Admin Dashboard. If you don't have an account yet, start at [picsha.ai/mcp](https://www.picsha.ai/mcp?utm_source=github&utm_medium=readme&utm_campaign=mcp). By default, this token grants the AI agent administrative access across your entire organization's library.
 
 **Acting for one of your users**: Set `PICSHA_EXTERNAL_USER_ID` to a user's id and the server sends it as the `x-external-user-id` header on every Picsha API call it makes. What the agent uploads is then recorded as owned by that user:
 
@@ -44,7 +44,7 @@ You can generate a `PICSHA_API_TOKEN` via your Picsha Admin Dashboard. By defaul
 
 **This does not sandbox the agent.** With an organization token, search, listing and the asset tools still reach your whole organization's library: the REST API this package calls does not narrow reads by that header. Use this package for single-user and internal agents.
 
-If you are embedding an agent in an end-user Slack bot or a customer-facing SaaS product, and one user's agent must not see another user's assets, connect to the hosted MCP endpoint instead. There the same header confines the session to that user. See [picsha.ai/docs/mcp](https://www.picsha.ai/docs/mcp).
+If you are embedding an agent in an end-user Slack bot or a customer-facing SaaS product, and one user's agent must not see another user's assets, connect to the hosted MCP endpoint instead. There the same header confines the session to that user. See [picsha.ai/docs/mcp](https://www.picsha.ai/docs/mcp?utm_source=github&utm_medium=readme&utm_campaign=mcp).
 
 A personal token — one that does not belong to an organization — is always limited to its owner's assets, and `PICSHA_EXTERNAL_USER_ID` has no effect with it.
 

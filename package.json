@@ -15,7 +15,9 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
-    "dev": "tsx watch src/index.ts"
+    "dev": "tsx watch src/index.ts",
+    "prepack": "node scripts/readme-source.mjs npm",
+    "postpack": "node scripts/readme-source.mjs github"
   },
   "keywords": [],
   "author": "",
