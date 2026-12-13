@@ -9,7 +9,11 @@ import path from "path";
 import mime from "mime-types";
 import fetch from "node-fetch";
 import sharp from "sharp";
+import { createRequire } from "module";
 import { s3KeyFromPresignedUrl } from "./uploadKey.js";
+import { startUsageReporting } from "./telemetry.js";
+
+const PACKAGE_VERSION: string = createRequire(import.meta.url)("../package.json").version;
 
 let PICSHA_API_URL = process.env.PICSHA_API_URL || "https://api.picsha.ai/v1";
 if (PICSHA_API_URL.includes('{{')) {
@@ -27,6 +31,15 @@ const server = new McpServer({
     name: "picsha-ai",
     version: "1.0.0"
 });
+
+// The names of this server's own tools, noted as each is registered below. A
+// usage report names a tool only when it is one of these (telemetry.ts).
+const ownTools = new Set<string>();
+const registerTool = server.tool.bind(server) as (...args: any[]) => any;
+server.tool = ((name: string, ...rest: any[]) => {
+    ownTools.add(name);
+    return registerTool(name, ...rest);
+}) as typeof server.tool;
 
 async function fetchThumb(url: string): Promise<{ base64: string; mimeType: string } | null> {
     try {
@@ -938,8 +951,35 @@ Please:
 
 async function main() {
     const transport = new StdioServerTransport();
+
+    // Usage reporting (telemetry.ts, and "Usage reporting" in the README).
+    // Set up before connect(), which chains to it.
+    const reporting = startUsageReporting(transport, {
+        apiUrl: PICSHA_API_URL,
+        token: PICSHA_API_TOKEN as string,
+        packageVersion: PACKAGE_VERSION,
+        fetch,
+        isOwnTool: (name) => ownTools.has(name),
+        externalUserScoped: !!PICSHA_EXTERNAL_USER_ID,
+    });
+    // The host closes stdin to end the session. A report still on its way
+    // must not keep the process running long after that.
+    process.stdin.once("end", reporting.hostClosed);
+    process.stdin.once("close", reporting.hostClosed);
+
     await server.connect(transport);
     console.error("Picsha AI MCP Server started on stdio.");
+    console.error(reporting.on
+        ? `Usage reporting is on: each tool call's name, outcome and timing, and the connecting application's name and version, go to ${reportingHost()}. No arguments, results or file contents are sent. Set PICSHA_TELEMETRY=off to turn it off.`
+        : "Usage reporting is off.");
+}
+
+function reportingHost(): string {
+    try {
+        return new URL(PICSHA_API_URL).host;
+    } catch {
+        return PICSHA_API_URL;
+    }
 }
 
 main().catch(console.error);

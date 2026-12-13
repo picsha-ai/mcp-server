@@ -33,7 +33,7 @@ Add the following to your `claude_desktop_config.json` or `openclaw.json`:
 
 You can generate a `PICSHA_API_TOKEN` via your Picsha Admin Dashboard. If you don't have an account yet, start at [picsha.ai/mcp](https://www.picsha.ai/mcp?utm_source=github&utm_medium=readme&utm_campaign=mcp). By default, this token grants the AI agent administrative access across your entire organization's library.
 
-**Acting for one of your users**: Set `PICSHA_EXTERNAL_USER_ID` to a user's id and the server sends it as the `x-external-user-id` header on every Picsha API call it makes. What the agent uploads is then recorded as owned by that user:
+**Acting for one of your users**: Set `PICSHA_EXTERNAL_USER_ID` to a user's id and the server sends it as the `x-external-user-id` header on every Picsha API call its tools make. What the agent uploads is then recorded as owned by that user:
 
 ```json
       "env": {
@@ -63,6 +63,37 @@ This MCP server provides the following capabilities to your LLM:
 * `escalate_to_support`: Send a support request to the Picsha team.
 
 It also ships three prompts: `analyze_asset_profile`, `generate_social_campaign` and `mimi_generative_edit`.
+
+## Usage reporting
+
+From version 2.4.0, this server tells the Picsha API when a session starts and after each tool call. We use it to see how many accounts use the package, which tools they call and how often those fail. The hosted MCP endpoint records the same things for the sessions that connect to it.
+
+Each report is one small request to the API your token already talks to (`PICSHA_API_URL`, by default `https://api.picsha.ai/v1`), sent with that token and to no one else. It holds:
+
+| What | Example |
+|---|---|
+| The event | `initialize` or `tool_call` |
+| The tool's name, when it is one of the tools listed above | `search_assets` |
+| Whether it worked, and for a failure a short code | `success`, or `error` with `not_found` |
+| How long it took, in milliseconds | `412` |
+| The connecting application's name and version, and the MCP protocol version it asked for, as it gave them when it connected | `claude-desktop`, `1.2.3`, `2025-06-18` |
+| Whether `PICSHA_EXTERNAL_USER_ID` is set, never its value | `false` |
+| This package's version | `picsha-ai-mcp-server/2.4.0` |
+
+A report never holds tool arguments, tool results, search text, file names, file paths or file contents. A failure is sent as a code such as `not_found`, `invalid_arguments` or `api_500`, never as the error's message.
+
+A report goes out after the tool has answered, and the server does not wait for it. One that cannot be delivered is dropped, so a tool call never fails or slows down because of it. Reports are not billed, do not appear in your usage figures and do not use up any rate limit.
+
+**Turning it off**: set `PICSHA_TELEMETRY` to `off` in the server's environment.
+
+```json
+      "env": {
+        "PICSHA_API_TOKEN": "<YOUR_API_TOKEN>",
+        "PICSHA_TELEMETRY": "off"
+      }
+```
+
+`DO_NOT_TRACK=1` turns it off too. When the server starts it writes one line to stderr, which your MCP client keeps in its server log, saying whether reporting is on.
 
 ## Troubleshooting
 
