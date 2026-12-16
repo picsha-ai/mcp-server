@@ -1,6 +1,6 @@
 {
   "name": "@picsha-ai/mcp-server",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "mcpName": "ai.picsha/picsha",
   "description": "MCP Server for the Picsha AI API",
   "type": "module",
@@ -20,7 +20,26 @@
     "prepack": "node scripts/readme-source.mjs npm",
     "postpack": "node scripts/readme-source.mjs github"
   },
-  "keywords": [],
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "picsha",
+    "digital-asset-management",
+    "dam",
+    "media-library",
+    "ai-agents",
+    "claude",
+    "semantic-search",
+    "image-search",
+    "images",
+    "video",
+    "cdn"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/picsha-ai/mcp-server.git"
+  },
   "author": "",
   "license": "MIT",
   "dependencies": {
