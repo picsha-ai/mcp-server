@@ -59,7 +59,8 @@ This MCP server provides the following capabilities to your LLM:
 * `trigger_url_ingest`: Ingest public web media directly into the DAM.
 * `list_recent_assets`, `update_asset`, `delete_asset`, `restore_asset`: Browse and manage assets, including the trash.
 * `reanalyze_asset`, `summarize_asset`, `moderate_asset`: Re-run AI analysis, summarize a document, set a moderation status.
-* `create_dam_group`, `link_assets`: Group assets and record relationships between them.
+* `create_dam_group`, `list_dam_groups`, `get_dam_group`, `add_assets_to_dam_group`, `remove_assets_from_dam_group`, `delete_dam_group`: Make, browse and change collections. An asset is in at most one collection; removing it from one, or deleting the collection, does not delete the asset.
+* `link_assets`: Record a relationship between two assets.
 * `escalate_to_support`: Send a support request to the Picsha team.
 
 It also ships three prompts: `analyze_asset_profile`, `generate_social_campaign` and `mimi_generative_edit`.
@@ -78,7 +79,7 @@ Each report is one small request to the API your key already talks to (`PICSHA_A
 | How long it took, in milliseconds | `412` |
 | The connecting application's name and version, and the MCP protocol version it asked for, as it gave them when it connected | `claude-desktop`, `1.2.3`, `2025-06-18` |
 | Whether `PICSHA_EXTERNAL_USER_ID` is set, never its value | `false` |
-| This package's version | `picsha-ai-mcp-server/2.4.1` |
+| This package's version | `picsha-ai-mcp-server/2.5.1` |
 
 A report never holds tool arguments, tool results, search text, file names, file paths or file contents. A failure is sent as a code such as `not_found`, `invalid_arguments` or `api_500`, never as the error's message.
 
