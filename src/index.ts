@@ -650,7 +650,7 @@ server.tool(
 
 server.tool(
     "trigger_url_ingest",
-    "Ingest a public web asset directly into the Picsha AI platform by downloading and putting it through the ingestion pipeline.",
+    "Download a file from a public URL into the asset library and queue it for AI processing. The download happens asynchronously in a worker; get_asset shows its status. Docs: https://www.picsha.ai/docs/mcp#6-trigger_url_ingest",
     {
         url: z.string().url().describe("Public URL of the media asset to download and ingest"),
         filename: z.string().optional().describe("Optional original filename to associate with the asset"),
