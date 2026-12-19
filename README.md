@@ -79,7 +79,7 @@ Each report is one small request to the API your key already talks to (`PICSHA_A
 | How long it took, in milliseconds | `412` |
 | The connecting application's name and version, and the MCP protocol version it asked for, as it gave them when it connected | `claude-desktop`, `1.2.3`, `2025-06-18` |
 | Whether `PICSHA_EXTERNAL_USER_ID` is set, never its value | `false` |
-| This package's version | `picsha-ai-mcp-server/2.5.1` |
+| This package's version | `picsha-ai-mcp-server/2.5.2` |
 
 A report never holds tool arguments, tool results, search text, file names, file paths or file contents. A failure is sent as a code such as `not_found`, `invalid_arguments` or `api_500`, never as the error's message.
 
