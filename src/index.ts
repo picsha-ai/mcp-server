@@ -120,7 +120,7 @@ server.tool(
     {
         query: z.string().describe("The search query string. You can append natural language dates/actions like 'added today' or 'uploaded last week' to filter by time."),
         mode: z.enum(["ai", "standard"]).optional().default("ai").describe("Search mode. 'ai' uses vector hybrid search, 'standard' uses exact keyword / tag matching."),
-        threshold: z.number().min(0).max(1).optional().default(0.6).describe("Confidence threshold for AI searches (0.0 to 1.0)"),
+        threshold: z.number().min(0).max(1).optional().describe("Leave this out: the server already drops 'ai' matches that are not similar enough to the query. Setting it turns that off and instead cuts on the relevance score (0-1), which is relative to the best match, so good matches can be lost. Set it only to keep just the very closest matches."),
         sort: z.enum(["relevance", "newest", "oldest"]).optional().default("relevance").describe("Sort order for the results")
     },
     async ({ query, mode, threshold, sort }) => {
@@ -367,7 +367,7 @@ server.tool(
 
 server.tool(
     "list_recent_assets",
-    "List recently added assets in the Picsha platform. IMPORTANT: When replying to the user, ALWAYS format this as a clean Markdown table with columns for ID, Original Name, Status, and Date.",
+    "List recently added assets in the Picsha platform, newest first: each with its ID, original name, status and date.",
     {
         limit: z.number().optional().default(10).describe("Number of assets to retrieve")
     },
@@ -420,7 +420,7 @@ server.tool(
 
 server.tool(
     "delete_asset",
-    "Move an asset to the trash, where it is recoverable for 30 days before automatic permanent deletion. Pass force: true ONLY when the user explicitly asks for immediate permanent deletion.",
+    "Move an asset to the trash, where it is recoverable for 30 days before automatic permanent deletion. With force: true the asset is permanently deleted at once and cannot be recovered.",
     {
         id: z.string().describe("The unique ID of the asset to delete"),
         force: z.boolean().optional().describe("Skip the trash and permanently delete immediately")
@@ -490,30 +490,130 @@ server.tool(
     }
 );
 
+const GROUP_EDIT_MAX_ASSETS = 100;
+const groupPath = (id: string) => `/dam/groups/${encodeURIComponent(id)}`;
+const asText = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
+const asError = (prefix: string, error: any) => ({ content: [{ type: "text" as const, text: `${prefix}: ${error.message}` }], isError: true });
+
 server.tool(
     "create_dam_group",
-    "Create a new Digital Asset Management (DAM) group/collection (folder) to organize assets.",
+    "Create a new collection (folder/group) to organize assets, optionally placing existing assets in it. An asset has one collection, so adding it here moves it out of any other.",
     {
         name: z.string().describe("The name of the collection/folder"),
-        description: z.string().optional().describe("A description for the group")
+        description: z.string().optional().describe("A description for the group"),
+        assetIds: z.array(z.string()).max(GROUP_EDIT_MAX_ASSETS).optional().describe(`Existing assets to place in the collection (up to ${GROUP_EDIT_MAX_ASSETS})`)
     },
-    async ({ name, description }) => {
+    async ({ name, description, assetIds }) => {
         try {
             const result = await apiRequest("/dam/groups", {
                 method: "POST",
-                body: JSON.stringify({
-                    name,
-                    metadata: { description }
-                })
+                body: JSON.stringify({ name, description, assetIds })
             });
-            return {
-                content: [{ type: "text", text: `Successfully created DAM group: ${JSON.stringify(result, null, 2)}` }]
-            };
+            return asText(result);
         } catch (error: any) {
-            return {
-                content: [{ type: "text", text: `Error creating DAM group: ${error.message}` }],
-                isError: true
-            };
+            return asError("Error creating collection", error);
+        }
+    }
+);
+
+server.tool(
+    "list_dam_groups",
+    "List the collections (folders/groups/albums) in the library with the number of assets in each. 'kind' is 'collection' for one made by a person or an agent, 'session' for an automatic upload-session group, and 'unregistered' for an album id that assets carry but that was never created as a collection. Returns { results, pagination: { page, limit, total } }.",
+    {
+        kind: z.enum(["all", "collection", "session", "unregistered"]).optional().default("all").describe("Only collections of this kind"),
+        search: z.string().optional().describe("Only collections whose name contains this text"),
+        limit: z.number().int().min(1).max(200).optional().default(50).describe("Collections per page (1-200)"),
+        page: z.number().int().min(1).optional().default(1).describe("Page number, starting at 1")
+    },
+    async ({ kind, search, limit, page }) => {
+        try {
+            const query = new URLSearchParams({ kind, limit: String(limit), page: String(page) });
+            if (search) query.set("search", search);
+            return asText(await apiRequest(`/dam/groups?${query}`));
+        } catch (error: any) {
+            return asError("Error listing collections", error);
+        }
+    }
+);
+
+server.tool(
+    "get_dam_group",
+    "Get one collection and a page of the assets in it. Returns { collection, assets: { results, pagination } }; each asset is a short summary, so call get_asset for every stored field.",
+    {
+        id: z.string().min(1).describe("The collection's id or exact name"),
+        limit: z.number().int().min(1).max(100).optional().default(20).describe("Assets per page (1-100)"),
+        page: z.number().int().min(1).optional().default(1).describe("Page number, starting at 1")
+    },
+    async ({ id, limit, page }) => {
+        try {
+            const collection = await apiRequest(groupPath(id));
+            const query = new URLSearchParams({ albumId: collection.id, limit: String(limit), page: String(page) });
+            const listed = await apiRequest(`/assets?${query}`);
+            const results = (listed.data || []).map((asset: any) => ({
+                id: asset.id,
+                originalName: asset.originalName,
+                mimeType: asset.mimeType,
+                status: asset.status,
+                tags: asset.tags,
+                createdAt: asset.createdAt,
+                thumbnailUrl: asset.thumbnailUrl,
+            }));
+            return asText({ collection, assets: { results, pagination: listed.pagination } });
+        } catch (error: any) {
+            return asError("Error fetching collection", error);
+        }
+    }
+);
+
+server.tool(
+    "add_assets_to_dam_group",
+    "Put existing assets in a collection. An asset has one collection, so adding it here moves it out of any other. Returns the ids that were added and the ids that were not found.",
+    {
+        groupId: z.string().min(1).describe("The collection's id or exact name. It must already exist; create one with create_dam_group."),
+        assetIds: z.array(z.string().min(1)).min(1).max(GROUP_EDIT_MAX_ASSETS).describe(`The assets to add (1-${GROUP_EDIT_MAX_ASSETS})`)
+    },
+    async ({ groupId, assetIds }) => {
+        try {
+            return asText(await apiRequest(`${groupPath(groupId)}/assets`, {
+                method: "POST",
+                body: JSON.stringify({ assetIds })
+            }));
+        } catch (error: any) {
+            return asError("Error adding assets to collection", error);
+        }
+    }
+);
+
+server.tool(
+    "remove_assets_from_dam_group",
+    "Take assets out of a collection. The assets themselves are not deleted, and assets that are not in the collection are left alone. Returns the ids that were removed.",
+    {
+        groupId: z.string().min(1).describe("The collection's id or exact name"),
+        assetIds: z.array(z.string().min(1)).min(1).max(GROUP_EDIT_MAX_ASSETS).describe(`The assets to remove (1-${GROUP_EDIT_MAX_ASSETS})`)
+    },
+    async ({ groupId, assetIds }) => {
+        try {
+            return asText(await apiRequest(`${groupPath(groupId)}/assets`, {
+                method: "DELETE",
+                body: JSON.stringify({ assetIds })
+            }));
+        } catch (error: any) {
+            return asError("Error removing assets from collection", error);
+        }
+    }
+);
+
+server.tool(
+    "delete_dam_group",
+    "Delete a collection. Its assets are NOT deleted: each is taken out of the collection and left in none (to delete assets, use delete_asset). Works on any kind of collection, including an 'unregistered' album id. Returns the collection as it was and 'releasedAssetIds', the assets that were in it.",
+    {
+        id: z.string().min(1).describe("The collection's id or exact name. If several collections share the name, pass the id.")
+    },
+    async ({ id }) => {
+        try {
+            return asText(await apiRequest(groupPath(id), { method: "DELETE" }));
+        } catch (error: any) {
+            return asError("Error deleting collection", error);
         }
     }
 );
@@ -586,7 +686,7 @@ server.tool(
 
 server.tool(
     "escalate_to_support",
-    "Use this tool ONLY when you need to log a feature request, report a documentation gap, or escalate an issue to the engineering team. This will actually send an email to support@picsha.ai.",
+    "Send an email to Picsha support (support@picsha.ai) to log a feature request, report a documentation gap, or escalate an issue to the engineering team. The email is sent for real.",
     {
         subject: z.string().describe("The subject of the escalation email"),
         headline: z.string().describe("A short, punchy headline for the email (e.g. 'Docs Gap Report')"),
@@ -893,7 +993,7 @@ ${metadataStr}
 And the campaign context/theme is: "${campaignContext}".
 
 Please design a high-impact, multi-channel social media rollout:
-1. **Instagram/Threads (1:1 Smart Crop)**: Write visual copy, recommend hashtags, and construct a Picsha CDN delivery URL using a 1080x1080 smart crop: \`https://api.picsha.ai/v1/assets/${assetId}/render?w=1080&h=1080&crop=face\` (or crop=entropy if no faces are present).
+1. **Instagram/Threads (1:1 Smart Crop)**: Write visual copy, recommend hashtags, and construct a Picsha CDN delivery URL using a 1080x1080 smart crop: \`https://api.picsha.ai/v1/assets/${assetId}/render?w=1080&h=1080&pos=face\` (pos=face centers the crop on the faces, or on the most prominent area if there are none).
 2. **Twitter/LinkedIn (16:9 Landscape Crop)**: Write professional/engaging copy and provide a 1200x675 crop URL (\`https://api.picsha.ai/v1/assets/${assetId}/render?w=1200&h=675&crop=entropy\`).
 3. **Pinterest/TikTok (9:16 Portrait Crop)**: Write engaging vertical copy and provide a 1080x1920 crop URL (\`https://api.picsha.ai/v1/assets/${assetId}/render?w=1080&h=1920&crop=entropy\`).`
                     }

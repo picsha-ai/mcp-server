@@ -1,6 +1,6 @@
 {
   "name": "@picsha-ai/mcp-server",
-  "version": "2.4.1",
+  "version": "2.5.1",
   "mcpName": "ai.picsha/picsha",
   "description": "MCP Server for the Picsha AI API",
   "type": "module",
